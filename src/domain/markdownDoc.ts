@@ -21,7 +21,50 @@ export type FormatAction =
   | { type: "item"; id: string; title: string }
   | { type: "heading"; level: 1 | 2 | 3 }
   | { type: "bullet" }
-  | { type: "check" };
+  | { type: "check" }
+  | { type: "clear" };
+
+export type ActiveFormat = {
+  heading: 1 | 2 | 3 | null;
+  bullet: boolean;
+  check: boolean;
+  block: boolean;
+  strong: boolean;
+  em: boolean;
+  underline: boolean;
+  color: TextColor | null;
+  link: boolean;
+};
+
+export const EMPTY_FORMAT: ActiveFormat = {
+  heading: null,
+  bullet: false,
+  check: false,
+  block: false,
+  strong: false,
+  em: false,
+  underline: false,
+  color: null,
+  link: false,
+};
+
+export function sameFormat(a: ActiveFormat, b: ActiveFormat): boolean {
+  return (
+    a.heading === b.heading &&
+    a.bullet === b.bullet &&
+    a.check === b.check &&
+    a.block === b.block &&
+    a.strong === b.strong &&
+    a.em === b.em &&
+    a.underline === b.underline &&
+    a.color === b.color &&
+    a.link === b.link
+  );
+}
+
+export function formatIsPlain(active: ActiveFormat): boolean {
+  return sameFormat(active, EMPTY_FORMAT);
+}
 
 export type Block =
   | { kind: "p"; text: string }
@@ -185,7 +228,9 @@ export function blockSource(block: Block): string {
     case "ol":
       return `${block.indent}${block.n}${block.suffix} ${block.text}`;
     case "check":
-      return `${block.indent}${block.marker} [${block.checked ? "x" : " "}] ${block.text}`;
+      return `${block.indent}${block.marker} [${block.checked ? "x" : " "}] ${
+        block.text
+      }`;
     case "code":
       return "```" + block.lang + "\n" + block.text + "\n```";
     case "rule":
@@ -203,13 +248,19 @@ export function serializeDocument(blocks: Block[]): string {
 
 export function contentPrefix(block: Block): number {
   if (block.kind === "code") return ("```" + block.lang + "\n").length;
-  if (block.kind === "rule" || block.kind === "task") return blockSource(block).length;
+  if (block.kind === "rule" || block.kind === "task")
+    return blockSource(block).length;
   return blockSource(block).length - block.text.length;
 }
 
-export function sourceCaret(blocks: Block[], index: number, caret: number): number {
+export function sourceCaret(
+  blocks: Block[],
+  index: number,
+  caret: number
+): number {
   let offset = 0;
-  for (let i = 0; i < index; i += 1) offset += blockSource(blocks[i]!).length + 1;
+  for (let i = 0; i < index; i += 1)
+    offset += blockSource(blocks[i]!).length + 1;
   const block = blocks[index];
   if (!block) return offset;
   return offset + contentPrefix(block) + caret;
@@ -226,7 +277,10 @@ export function locateCaret(
     if (source <= offset + size || i === blocks.length - 1) {
       const within = Math.min(Math.max(0, source - offset), size);
       const prefix = contentPrefix(block);
-      const caret = Math.max(0, Math.min(blockText(block).length, within - prefix));
+      const caret = Math.max(
+        0,
+        Math.min(blockText(block).length, within - prefix)
+      );
       return { index: i, caret };
     }
     offset += size + 1;
@@ -234,7 +288,12 @@ export function locateCaret(
   return { index: 0, caret: 0 };
 }
 
-function replace(blocks: Block[], index: number, block: Block, caret: number): Edit {
+function replace(
+  blocks: Block[],
+  index: number,
+  block: Block,
+  caret: number
+): Edit {
   const next = blocks.slice();
   next[index] = block;
   return { blocks: next, index, caret };
@@ -245,7 +304,10 @@ function withText(block: Block, text: string): Block {
   return { ...block, text };
 }
 
-function turned(head: string, tail: string): { block: Block; caret: number } | null {
+function turned(
+  head: string,
+  tail: string
+): { block: Block; caret: number } | null {
   if ((head === "---" || head === "***" || head === "___") && tail === "")
     return { block: { kind: "rule" }, caret: 0 };
   if (head === "```")
@@ -259,7 +321,13 @@ function turned(head: string, tail: string): { block: Block; caret: number } | n
   if (head === "> ") return { block: { kind: "quote", text: tail }, caret: 0 };
   if (head === "[] ")
     return {
-      block: { kind: "check", indent: "", marker: "-", checked: false, text: tail },
+      block: {
+        kind: "check",
+        indent: "",
+        marker: "-",
+        checked: false,
+        text: tail,
+      },
       caret: 0,
     };
   const ordered = /^(\d+)([.)]) $/.exec(head);
@@ -291,8 +359,10 @@ export function applyText(
 ): Edit {
   const block = blocks[index];
   if (!block) return { blocks, index, caret };
-  if (block.kind === "code") return replace(blocks, index, { ...block, text }, caret);
-  if (block.kind === "rule" || block.kind === "task") return { blocks, index, caret };
+  if (block.kind === "code")
+    return replace(blocks, index, { ...block, text }, caret);
+  if (block.kind === "rule" || block.kind === "task")
+    return { blocks, index, caret };
   const head = text.slice(0, caret);
   const tail = text.slice(caret);
   if (block.kind === "p" || block.kind === "h" || block.kind === "quote") {
@@ -323,7 +393,8 @@ export function applyText(
   if (block.kind === "p" && caret === text.length) {
     const parsed = parseDocument(text);
     const only = parsed.length === 1 ? parsed[0] : null;
-    if (only && only.kind !== "p") return replace(blocks, index, only, blockText(only).length);
+    if (only && only.kind !== "p")
+      return replace(blocks, index, only, blockText(only).length);
   }
   return replace(blocks, index, withText(block, text), caret);
 }
@@ -342,7 +413,9 @@ function follow(block: Block, text: string): Block {
   return { kind: "p", text };
 }
 
-function listLike(block: Block): block is Extract<Block, { kind: "ul" | "ol" | "check" | "quote" }> {
+function listLike(
+  block: Block
+): block is Extract<Block, { kind: "ul" | "ol" | "check" | "quote" }> {
   return (
     block.kind === "ul" ||
     block.kind === "ol" ||
@@ -371,7 +444,12 @@ export function applyEnter(
   const after = block.text.slice(caret);
   if (listLike(block) && before.trim() === "" && after === "") {
     if ("indent" in block && block.indent.length > 0)
-      return replace(blocks, index, { ...block, indent: outdent(block.indent) }, 0);
+      return replace(
+        blocks,
+        index,
+        { ...block, indent: outdent(block.indent) },
+        0
+      );
     return replace(blocks, index, { kind: "p", text: "" }, 0);
   }
   const copy = blocks.slice();
@@ -395,7 +473,12 @@ export function applyBackspace(
     (block.kind === "ul" || block.kind === "ol" || block.kind === "check") &&
     block.indent.length > 0
   )
-    return replace(blocks, index, { ...block, indent: outdent(block.indent) }, 0);
+    return replace(
+      blocks,
+      index,
+      { ...block, indent: outdent(block.indent) },
+      0
+    );
   if (block.kind !== "p")
     return replace(blocks, index, { kind: "p", text: blockText(block) }, 0);
   if (index === 0) return null;
@@ -415,20 +498,42 @@ export function applyBackspace(
     prev.kind === "code"
       ? { ...prev, text: prev.text + block.text }
       : withText(prev, blockText(prev) + block.text);
-  const copy = [...blocks.slice(0, index - 1), merged, ...blocks.slice(index + 1)];
+  const copy = [
+    ...blocks.slice(0, index - 1),
+    merged,
+    ...blocks.slice(index + 1),
+  ];
   return { blocks: copy, index: index - 1, caret: at };
 }
 
-export function applyIndent(blocks: Block[], index: number, out: boolean, caret: number): Edit | null {
+export function applyIndent(
+  blocks: Block[],
+  index: number,
+  out: boolean,
+  caret: number
+): Edit | null {
   const block = blocks[index];
-  if (!block || (block.kind !== "ul" && block.kind !== "ol" && block.kind !== "check"))
+  if (
+    !block ||
+    (block.kind !== "ul" && block.kind !== "ol" && block.kind !== "check")
+  )
     return null;
   if (out) {
     if (block.indent.length === 0)
       return replace(blocks, index, { kind: "p", text: block.text }, caret);
-    return replace(blocks, index, { ...block, indent: outdent(block.indent) }, caret);
+    return replace(
+      blocks,
+      index,
+      { ...block, indent: outdent(block.indent) },
+      caret
+    );
   }
-  return replace(blocks, index, { ...block, indent: `${block.indent}  ` }, caret);
+  return replace(
+    blocks,
+    index,
+    { ...block, indent: `${block.indent}  ` },
+    caret
+  );
 }
 
 function splice(text: string, caret: number, insert: string) {
@@ -455,12 +560,24 @@ export function applyPaste(
     };
   }
   if (block.kind === "code" || !clean.includes("\n"))
-    return applyText(blocks, index, splice(block.text, caret, clean), caret + clean.length);
+    return applyText(
+      blocks,
+      index,
+      splice(block.text, caret, clean),
+      caret + clean.length
+    );
   if (block.kind === "p") {
     const merged = splice(block.text, caret, clean);
     const parsed = parseDocument(merged);
-    const copy = [...blocks.slice(0, index), ...parsed, ...blocks.slice(index + 1)];
-    const loc = locateCaret(parsed, Math.min(caret + clean.length, merged.length));
+    const copy = [
+      ...blocks.slice(0, index),
+      ...parsed,
+      ...blocks.slice(index + 1),
+    ];
+    const loc = locateCaret(
+      parsed,
+      Math.min(caret + clean.length, merged.length)
+    );
     return { blocks: copy, index: index + loc.index, caret: loc.caret };
   }
   const merged = splice(block.text, caret, clean);
@@ -652,7 +769,9 @@ export function parseInline(source: string): Inline[] {
     }
     if (source.startsWith("**", i) || source.startsWith("__", i)) {
       const marker = source.slice(i, i + 2);
-      const next = takeWrapped(out, source, i, marker, marker, { strong: true });
+      const next = takeWrapped(out, source, i, marker, marker, {
+        strong: true,
+      });
       if (next >= 0) {
         i = next;
         continue;
@@ -722,7 +841,11 @@ function specialAt(source: string, index: number): boolean {
 
 function closingEm(source: string, index: number, marker: string): number {
   if (source[index + 1] === " " || source[index + 1] === "\n") return -1;
-  if (marker === "_" && index > 0 && /[\p{L}\p{N}]/u.test(source[index - 1] ?? ""))
+  if (
+    marker === "_" &&
+    index > 0 &&
+    /[\p{L}\p{N}]/u.test(source[index - 1] ?? "")
+  )
     return -1;
   for (let at = index + 1; at < source.length; at += 1) {
     if (source[at] === "\n") return -1;
@@ -741,8 +864,13 @@ const MARK_EDGES = {
 
 function formattable(
   block: Block
-): block is Exclude<Block, { kind: "rule" } | { kind: "task" } | { kind: "code" }> {
-  return block.kind !== "rule" && block.kind !== "task" && block.kind !== "code";
+): block is Exclude<
+  Block,
+  { kind: "rule" } | { kind: "task" } | { kind: "code" }
+> {
+  return (
+    block.kind !== "rule" && block.kind !== "task" && block.kind !== "code"
+  );
 }
 
 function indentOf(block: Block): string {
@@ -766,7 +894,9 @@ function toggleWrap(
     const from = lo - open.length;
     return {
       text:
-        text.slice(0, from) + text.slice(lo, hi) + text.slice(hi + close.length),
+        text.slice(0, from) +
+        text.slice(lo, hi) +
+        text.slice(hi + close.length),
       from,
       to: hi - open.length,
     };
@@ -983,6 +1113,187 @@ function applyBlockFormat(
   };
 }
 
+function blockLabel(block: Block): string {
+  if (block.kind === "h") return `h${block.level}`;
+  return block.kind;
+}
+
+function runsIn(text: string, from: number, to: number): Inline[] {
+  const runs = parseInline(text);
+  if (from === to) {
+    const hit =
+      runs.find((run) => run.from < from && from <= run.to) ??
+      runs.find((run) => run.from <= from && from < run.to);
+    return hit ? [hit] : [];
+  }
+  return runs.filter((run) => run.from < to && run.to > from);
+}
+
+function marked(run: Inline): boolean {
+  return (
+    run.kind !== "text" ||
+    Boolean(run.strong || run.em || run.strike || run.underline || run.color)
+  );
+}
+
+export function activeFormat(
+  blocks: Block[],
+  anchor: { index: number; caret: number },
+  focus: { index: number; caret: number }
+): ActiveFormat {
+  const forward =
+    anchor.index < focus.index ||
+    (anchor.index === focus.index && anchor.caret <= focus.caret);
+  const start = forward ? anchor : focus;
+  const end = forward ? focus : anchor;
+  const touched: Block[] = [];
+  for (let index = start.index; index <= end.index; index += 1) {
+    const block = blocks[index];
+    if (!block || block.kind === "rule" || block.kind === "task") continue;
+    touched.push(block);
+  }
+  if (touched.length === 0) return EMPTY_FORMAT;
+  const labels = touched.map(blockLabel);
+  const label = labels.every((item) => item === labels[0]) ? labels[0] : null;
+  const runs: Inline[] = [];
+  for (let index = start.index; index <= end.index; index += 1) {
+    const block = blocks[index];
+    if (!block || !formattable(block)) continue;
+    const from = index === start.index ? start.caret : 0;
+    const to = index === end.index ? end.caret : block.text.length;
+    runs.push(...runsIn(block.text, from, to));
+  }
+  const flag = (on: (run: Inline) => boolean) =>
+    runs.length > 0 && runs.every(on);
+  const firstColor = runs[0]?.color;
+  return {
+    heading:
+      label === "h1" ? 1 : label === "h2" ? 2 : label === "h3" ? 3 : null,
+    bullet: label === "ul",
+    check: label === "check",
+    block: touched.some((block) => block.kind !== "p"),
+    strong: flag((run) => run.kind === "strong" || Boolean(run.strong)),
+    em: flag((run) => run.kind === "em" || Boolean(run.em)),
+    underline: flag((run) => Boolean(run.underline)),
+    color:
+      runs.length > 0 &&
+      firstColor &&
+      runs.every((run) => run.color === firstColor)
+        ? firstColor
+        : null,
+    link: flag((run) => run.kind === "link"),
+  };
+}
+
+function clearInline(
+  text: string,
+  lo: number,
+  hi: number
+): { text: string; from: number; to: number } | null {
+  const runs = parseInline(text);
+  if (runs.length === 0) return null;
+  let out = "";
+  let cursor = 0;
+  let from = -1;
+  let to = -1;
+  let changed = false;
+  for (const run of runs) {
+    if (run.from > cursor) out += text.slice(cursor, run.from);
+    const hit = run.from < hi && run.to > lo;
+    if (hit && marked(run)) {
+      if (from < 0) from = out.length;
+      out += run.value;
+      to = out.length;
+      changed = true;
+    } else out += text.slice(run.from, run.to);
+    cursor = run.to;
+  }
+  if (cursor < text.length) out += text.slice(cursor);
+  if (!changed || from < 0 || to < 0) return null;
+  return { text: out, from, to };
+}
+
+function clearBlock(
+  block: Block,
+  lo: number,
+  hi: number
+): { blocks: Block[]; from: number; to: number } | null {
+  if (block.kind === "rule" || block.kind === "task") return null;
+  if (block.kind === "code") {
+    const lines = block.text === "" ? [""] : block.text.split("\n");
+    const paragraphs = lines.map((text) => ({ kind: "p" as const, text }));
+    const last = paragraphs[paragraphs.length - 1];
+    return { blocks: paragraphs, from: 0, to: last ? last.text.length : 0 };
+  }
+  if (!formattable(block)) return null;
+  const inline = clearInline(block.text, lo, hi);
+  const text = inline?.text ?? block.text;
+  if (!inline && block.kind === "p") return null;
+  return {
+    blocks: [{ kind: "p", text }],
+    from: inline?.from ?? lo,
+    to: inline?.to ?? hi,
+  };
+}
+
+function applyClear(
+  blocks: Block[],
+  start: { index: number; caret: number },
+  end: { index: number; caret: number }
+): FormatEdit | null {
+  const collapsed = start.index === end.index && start.caret === end.caret;
+  const out: Block[] = [];
+  let changed = false;
+  let selIndex = start.index;
+  let selFrom = start.caret;
+  let selEnd = end.index;
+  let selTo = end.caret;
+  let placed = false;
+  for (let index = 0; index < blocks.length; index += 1) {
+    const block = blocks[index];
+    if (!block) continue;
+    if (index < start.index || index > end.index) {
+      out.push(block);
+      continue;
+    }
+    const length = blockText(block).length;
+    const lo =
+      collapsed || index !== start.index ? 0 : Math.min(start.caret, length);
+    const hi =
+      collapsed || index !== end.index ? length : Math.min(end.caret, length);
+    const cleared = clearBlock(block, lo, hi);
+    if (!cleared) {
+      if (!placed) {
+        selIndex = out.length;
+        selFrom = start.caret;
+        placed = true;
+      }
+      selEnd = out.length;
+      selTo = end.caret;
+      out.push(block);
+      continue;
+    }
+    changed = true;
+    if (!placed) {
+      selIndex = out.length;
+      selFrom = cleared.from;
+      placed = true;
+    }
+    out.push(...cleared.blocks);
+    selEnd = out.length - 1;
+    selTo = cleared.to;
+  }
+  if (!changed) return null;
+  if (collapsed)
+    return { blocks: out, index: selEnd, caret: selTo, select: null };
+  return {
+    blocks: out,
+    index: selEnd,
+    caret: selTo,
+    select: { index: selIndex, from: selFrom, endIndex: selEnd, to: selTo },
+  };
+}
+
 export function applyFormat(
   blocks: Block[],
   anchor: { index: number; caret: number },
@@ -994,6 +1305,7 @@ export function applyFormat(
     (anchor.index === focus.index && anchor.caret <= focus.caret);
   const start = forward ? anchor : focus;
   const end = forward ? focus : anchor;
+  if (action.type === "clear") return applyClear(blocks, start, end);
   if (
     action.type === "heading" ||
     action.type === "bullet" ||

@@ -167,6 +167,15 @@ function describe(before: Db, op: Op, after: Db, ctx: Ctx): ActivityEntry | null
       if (!folder) return null;
       return entry(`Obnovená složka ${quoted(folder.name)}`, { kind: "folder", id: folder.id }, ctx);
     }
+    case "duplicateFolder": {
+      const folder = byId(after.folders, op.id);
+      if (!folder) return null;
+      return entry(
+        `Zkopírovaná složka ${quoted(folder.name)}`,
+        { kind: "folder", id: folder.id },
+        ctx
+      );
+    }
     case "purgeFolder": {
       const folder = byId(before.folders, op.id);
       if (!folder) return null;

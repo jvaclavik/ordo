@@ -63,6 +63,7 @@ describe("synchronizace", () => {
       paper: null,
       isPinned: false,
       isArchived: false,
+      editedAt: null,
     });
     const back = dbFromRows(rowsFromDb(db));
     expect(back && fingerprint(back)).toBe(fingerprint(db));
@@ -116,6 +117,7 @@ describe("synchronizace", () => {
       paper: null,
       isPinned: false,
       isArchived: false,
+      editedAt: null,
     });
     db.items.push({
       ...todo,
@@ -155,6 +157,7 @@ describe("synchronizace", () => {
       paper: null,
       isPinned: false,
       isArchived: false,
+      editedAt: null,
     });
     const collapsed = collapseInboxes(db);
     expect(

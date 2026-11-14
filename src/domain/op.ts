@@ -29,6 +29,7 @@ export type Op =
     }
   | { type: "deleteFolder"; id: string }
   | { type: "restoreFolder"; id: string }
+  | { type: "duplicateFolder"; sourceId: string; id: string }
   | {
       type: "createStatus";
       id: string;

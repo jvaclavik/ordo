@@ -164,6 +164,9 @@ export type Item = {
   isDeleted: boolean;
   createdAt: string;
   updatedAt: string;
+  // Last change of the title or text. Moving, resizing or recoloring a card
+  // only bumps updatedAt. Null in data saved before this field existed.
+  editedAt: string | null;
 };
 
 export type Tag = {

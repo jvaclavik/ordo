@@ -27,7 +27,12 @@ import {
   parseInline,
   serializeDocument,
   sourceCaret,
+  EMPTY_FORMAT,
   TEXT_COLORS,
+  activeFormat,
+  formatIsPlain,
+  sameFormat,
+  type ActiveFormat,
   type Block,
   type Edit,
   type FormatAction,
@@ -61,7 +66,31 @@ const EditorHost = memo(
 export type MarkdownHandle = {
   focus: (caret?: number) => void;
   format: (action: FormatAction) => void;
+  activeFormat: () => ActiveFormat;
 };
+
+export function useEditorFormat(
+  editor: RefObject<MarkdownHandle | null>
+): ActiveFormat {
+  const [active, setActive] = useState(EMPTY_FORMAT);
+  useEffect(() => {
+    let frame = 0;
+    const read = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const next = editor.current?.activeFormat() ?? EMPTY_FORMAT;
+        setActive((current) => (sameFormat(current, next) ? current : next));
+      });
+    };
+    document.addEventListener("selectionchange", read);
+    read();
+    return () => {
+      cancelAnimationFrame(frame);
+      document.removeEventListener("selectionchange", read);
+    };
+  }, [editor]);
+  return active;
+}
 
 export type LinkHit = { id: string; title: string; kind: "task" | "note" };
 
@@ -130,6 +159,7 @@ export const MarkdownField = forwardRef<
   >([]);
   const grabRef = useRef(false);
   const formatRef = useRef<(action: FormatAction) => void>(() => {});
+  const activeRef = useRef<() => ActiveFormat>(() => EMPTY_FORMAT);
   const formatsRef = useRef(formats);
   formatsRef.current = formats;
   const savedSel = useRef<{ anchor: CaretPoint; focus: CaretPoint } | null>(
@@ -236,6 +266,9 @@ export const MarkdownField = forwardRef<
     format(action) {
       formatRef.current(action);
     },
+    activeFormat() {
+      return activeRef.current();
+    },
   }));
 
   const composing = useRef(false);
@@ -257,6 +290,11 @@ export const MarkdownField = forwardRef<
   const points = () => {
     const box = root.current;
     return box ? selectionIn(box) : null;
+  };
+  activeRef.current = () => {
+    const range = points() ?? savedSel.current;
+    if (!range) return EMPTY_FORMAT;
+    return activeFormat(docRef.current, range.anchor, range.focus);
   };
   formatRef.current = (action) => {
     const range = points() ?? savedSel.current;
@@ -884,6 +922,15 @@ export const MarkdownField = forwardRef<
             >
               <div className="rounded-lg border border-line bg-raised p-1 shadow-[var(--shadow)]">
                 <FormatBar
+                  active={
+                    savedSel.current
+                      ? activeFormat(
+                          doc,
+                          savedSel.current.anchor,
+                          savedSel.current.focus
+                        )
+                      : EMPTY_FORMAT
+                  }
                   onFormat={(action) => formatRef.current(action)}
                   {...(suggest ? { suggest } : {})}
                 />
@@ -1718,9 +1765,11 @@ function richSpot(
 }
 
 export function FormatBar({
+  active = EMPTY_FORMAT,
   onFormat,
   suggest,
 }: {
+  active?: ActiveFormat;
   onFormat: (action: FormatAction) => void;
   suggest?: (query: string) => LinkHit[];
 }) {
@@ -1741,41 +1790,72 @@ export function FormatBar({
     event.preventDefault();
   };
   const hits = pick && suggest ? suggest(query) : [];
+  const plain = formatIsPlain(active);
   return (
     <div data-format-bar="" className="grid w-[17rem] gap-1" onMouseDown={hold}>
       <div className="flex flex-wrap items-center gap-0.5">
-        <Fmt label="Nadpis 1" onClick={() => onFormat({ type: "heading", level: 1 })}>
+        <Fmt
+          label="Nadpis 1"
+          pressed={active.heading === 1}
+          onClick={() => onFormat({ type: "heading", level: 1 })}
+        >
           H1
         </Fmt>
-        <Fmt label="Nadpis 2" onClick={() => onFormat({ type: "heading", level: 2 })}>
+        <Fmt
+          label="Nadpis 2"
+          pressed={active.heading === 2}
+          onClick={() => onFormat({ type: "heading", level: 2 })}
+        >
           H2
         </Fmt>
-        <Fmt label="Nadpis 3" onClick={() => onFormat({ type: "heading", level: 3 })}>
+        <Fmt
+          label="Nadpis 3"
+          pressed={active.heading === 3}
+          onClick={() => onFormat({ type: "heading", level: 3 })}
+        >
           H3
         </Fmt>
         <BarGap />
-        <Fmt label="Tučné" onClick={() => onFormat({ type: "mark", mark: "strong" })}>
+        <Fmt
+          label="Tučné"
+          pressed={active.strong}
+          onClick={() => onFormat({ type: "mark", mark: "strong" })}
+        >
           <b>B</b>
         </Fmt>
-        <Fmt label="Kurzíva" onClick={() => onFormat({ type: "mark", mark: "em" })}>
+        <Fmt
+          label="Kurzíva"
+          pressed={active.em}
+          onClick={() => onFormat({ type: "mark", mark: "em" })}
+        >
           <i>I</i>
         </Fmt>
         <Fmt
           label="Podtržení"
+          pressed={active.underline}
           onClick={() => onFormat({ type: "mark", mark: "underline" })}
         >
           <u>U</u>
         </Fmt>
         <BarGap />
-        <Fmt label="Odrážka" onClick={() => onFormat({ type: "bullet" })}>
+        <Fmt
+          label="Odrážka"
+          pressed={active.bullet}
+          onClick={() => onFormat({ type: "bullet" })}
+        >
           ●
         </Fmt>
-        <Fmt label="Zaškrtávací políčko" onClick={() => onFormat({ type: "check" })}>
+        <Fmt
+          label="Zaškrtávací políčko"
+          pressed={active.check}
+          onClick={() => onFormat({ type: "check" })}
+        >
           ☐
         </Fmt>
         <BarGap />
         <Fmt
           label="Odkaz"
+          pressed={active.link}
           onClick={() => {
             setPick(false);
             setLink((open) => !open);
@@ -1804,7 +1884,11 @@ export function FormatBar({
             key={color.id}
             type="button"
             aria-label={color.label}
-            className="grid size-7 place-items-center rounded-md text-ink!"
+            aria-pressed={active.color === color.id}
+            className={cx(
+              "grid size-7 place-items-center rounded-md text-ink!",
+              active.color === color.id && "bg-black/10 dark:bg-white/15"
+            )}
             onClick={() => onFormat({ type: "color", color: color.id })}
           >
             <span className={`size-3 rounded-full bg-current md-c-${color.id}`} />
@@ -1866,16 +1950,29 @@ export function FormatBar({
           </div>
         </div>
       ) : null}
+      <button
+        type="button"
+        className={cx(
+          "rounded-md px-2 py-1 text-left text-sm",
+          plain ? "text-muted!" : "text-ink! hover:bg-black/5 dark:hover:bg-white/10"
+        )}
+        disabled={plain}
+        onClick={() => onFormat({ type: "clear" })}
+      >
+        Vymazat formátování
+      </button>
     </div>
   );
 }
 
 function Fmt({
   label,
+  pressed = false,
   onClick,
   children,
 }: {
   label: string;
+  pressed?: boolean;
   onClick: () => void;
   children: ReactNode;
 }) {
@@ -1883,8 +1980,12 @@ function Fmt({
     <button
       type="button"
       aria-label={label}
+      aria-pressed={pressed}
       title={label}
-      className="grid h-7 min-w-7 place-items-center rounded-md px-1 text-xs text-ink!"
+      className={cx(
+        "grid h-7 min-w-7 place-items-center rounded-md px-1 text-xs text-ink!",
+        pressed && "bg-black/10 dark:bg-white/15"
+      )}
       onClick={onClick}
     >
       {children}

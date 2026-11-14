@@ -79,7 +79,6 @@ import {
 } from "../domain/types.ts";
 import { eventsOnDay } from "../lib/gcalEvents.ts";
 import { CalendarBoard, PlanTargets } from "./calendar.tsx";
-import { GanttBoard } from "./gantt.tsx";
 import {
   Dot,
   FolderChildren,
@@ -87,15 +86,18 @@ import {
   FolderGlyph,
   treePad,
 } from "./folders.tsx";
+import { GanttBoard } from "./gantt.tsx";
 import { GcalDayEvents, GcalNote } from "./gcal.tsx";
 import { loadDemo } from "./guide.tsx";
 import {
   FormatBar,
   MarkdownField,
+  useEditorFormat,
   type LinkHit,
   type MarkdownHandle,
 } from "./markdownField.tsx";
 import { placeOp } from "./move.ts";
+import { NoteAge } from "./noteAge.tsx";
 import { useUi } from "./state.tsx";
 import { BoardView, deleteItems, ItemList, ListView } from "./tasks.tsx";
 import {
@@ -1169,17 +1171,20 @@ function NotePriority({
 function StickyTools({
   paper,
   priority,
+  edited,
   onPaper,
   onPriority,
   editor,
 }: {
   paper: number;
   priority: Priority | null;
+  edited?: string;
   onPaper: (paper: number) => void;
   onPriority: (priority: Priority | null) => void;
   editor: RefObject<MarkdownHandle | null>;
 }) {
   const suggest = useNoteSuggest();
+  const active = useEditorFormat(editor);
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [box, setBox] = useState<{ top: number; left: number } | null>(null);
@@ -1228,7 +1233,10 @@ function StickyTools({
           const width = 280;
           setBox({
             top: Math.min(rect.bottom + 6, window.innerHeight - 24),
-            left: Math.min(Math.max(8, rect.left), window.innerWidth - width - 8),
+            left: Math.min(
+              Math.max(8, rect.left),
+              window.innerWidth - width - 8
+            ),
           });
           setOpen((value) => !value);
         }}
@@ -1256,7 +1264,11 @@ function StickyTools({
               }}
             >
               <p className="mb-1 px-1 text-xs text-muted">Barva</p>
-              <div className="mb-2 flex items-center gap-1 px-1" role="radiogroup" aria-label="Barva">
+              <div
+                className="mb-2 flex items-center gap-1 px-1"
+                role="radiogroup"
+                aria-label="Barva"
+              >
                 {STICKY_PAPERS.map((swatch, index) => {
                   const selected = index === paper;
                   const label =
@@ -1288,6 +1300,7 @@ function StickyTools({
               </div>
               <p className="mb-1 px-1 text-xs text-muted">Formát</p>
               <FormatBar
+                active={active}
                 onFormat={(action) => editor.current?.format(action)}
                 suggest={suggest}
               />
@@ -1295,7 +1308,13 @@ function StickyTools({
             document.body
           )
         : null}
-      <NotePriority priority={priority} onChange={onPriority} />
+      <span className="flex min-w-0 flex-1 justify-start">
+        {edited && <NoteAge at={edited} />}
+      </span>
+      {/* Sits in the card's top-right corner, on the title line. */}
+      <span className="absolute top-5 right-2 z-20">
+        <NotePriority priority={priority} onChange={onPriority} />
+      </span>
     </div>
   );
 }
@@ -1612,7 +1631,8 @@ function NoteComposer({
       if (holding.current) return;
       const active = document.activeElement;
       if (active instanceof Node && box.current?.contains(active)) return;
-      if (active instanceof Element && active.closest("[data-format-bar]")) return;
+      if (active instanceof Element && active.closest("[data-format-bar]"))
+        return;
       if (skip.current) {
         skip.current = false;
         return;
@@ -2070,6 +2090,7 @@ function StickyCard({
       <StickyTools
         paper={tone.index}
         priority={note.priority}
+        edited={note.editedAt ?? note.updatedAt}
         onPaper={onPaper}
         onPriority={onPriority}
         editor={editor}

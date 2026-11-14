@@ -879,3 +879,174 @@ describe("skrytá složka", () => {
     expect(child && folderConcealed(db, child)).toBe(true);
   });
 });
+
+describe("čas úpravy poznámky", () => {
+  it("mění se jen s názvem nebo textem, ne s přesunem kartičky", () => {
+    let db = freshDb(ctx());
+    const inbox = db.folders.find((folder) => folder.system === "inbox");
+    if (!inbox) throw new Error("bez inboxu");
+    db = run(db, [
+      {
+        type: "createItem",
+        item: newItem({
+          id: "note1",
+          folderId: inbox.id,
+          title: "Nápad",
+          type: "note",
+        }),
+      },
+    ]);
+    expect(byId(db.items, "note1")?.editedAt).toBe("2026-10-16T08:00:00.000Z");
+    const later = (now: string): Ctx => ({ ...ctx(), now });
+    db = run(
+      db,
+      [
+        {
+          type: "updateItem",
+          id: "note1",
+          patch: { pinX: 40, pinY: 80, paper: 2 },
+        },
+      ],
+      later("2026-10-17T08:00:00.000Z")
+    );
+    expect(byId(db.items, "note1")?.updatedAt).toBe("2026-10-17T08:00:00.000Z");
+    expect(byId(db.items, "note1")?.editedAt).toBe("2026-10-16T08:00:00.000Z");
+    db = run(
+      db,
+      [
+        {
+          type: "updateItem",
+          id: "note1",
+          patch: { title: "Nápad", body: "víc textu" },
+        },
+      ],
+      later("2026-10-18T08:00:00.000Z")
+    );
+    expect(byId(db.items, "note1")?.editedAt).toBe("2026-10-18T08:00:00.000Z");
+    db = run(
+      db,
+      [{ type: "updateItem", id: "note1", patch: { title: "Lepší nápad" } }],
+      later("2026-10-19T08:00:00.000Z")
+    );
+    expect(byId(db.items, "note1")?.editedAt).toBe("2026-10-19T08:00:00.000Z");
+  });
+});
+
+describe("kopie složky", () => {
+  it("zkopíruje složku, podsložku, úkoly a odkazy mezi nimi", () => {
+    const base = ctx();
+    let db = freshDb(base);
+    const inbox = db.folders.find((folder) => folder.system === "inbox");
+    if (!inbox) throw new Error("bez inboxu");
+    db = run(
+      db,
+      [
+        {
+          type: "createFolder",
+          id: "dum",
+          parentId: null,
+          name: "Dům",
+          icon: "🏠",
+          color: "c1",
+          statusIds: { todo: "t", doing: "d", done: "h" },
+        },
+        {
+          type: "updateFolder",
+          id: "dum",
+          patch: { defaultView: "notes", keywords: "doma" },
+        },
+        {
+          type: "createFolder",
+          id: "kuch",
+          parentId: "dum",
+          name: "Kuchyně",
+          icon: null,
+          color: null,
+          statusIds: { todo: "t2", doing: "d2", done: "h2" },
+        },
+        {
+          type: "createItem",
+          item: newItem({
+            id: "ukol",
+            folderId: "dum",
+            title: "Mléko",
+            statusId: "t",
+            tagIds: ["nakup"],
+          }),
+        },
+        {
+          type: "ensureTag",
+          id: "nakup",
+          name: "nákup",
+          color: null,
+        },
+        {
+          type: "setItemTags",
+          itemId: "ukol",
+          tagIds: ["nakup"],
+        },
+        {
+          type: "createItem",
+          item: newItem({
+            id: "pozn",
+            folderId: "dum",
+            title: "Seznam",
+            type: "note",
+            body: "Koupit [Mléko](item:ukol)",
+            parentItemId: "ukol",
+          }),
+        },
+        {
+          type: "createItem",
+          item: newItem({
+            id: "hrnek",
+            folderId: "kuch",
+            title: "Hrnek",
+            statusId: "t2",
+          }),
+        },
+      ],
+      base
+    );
+    db = reduce(
+      db,
+      { type: "duplicateFolder", sourceId: "dum", id: "dum2" },
+      base
+    );
+    const copy = byId(db.folders, "dum2");
+    expect(copy?.name).toBe("Dům kopie");
+    expect(copy?.parentId).toBeNull();
+    expect(copy?.icon).toBe("🏠");
+    expect(copy?.color).toBe("c1");
+    expect(copy?.defaultView).toBe("notes");
+    expect(copy?.keywords).toBe("doma");
+    expect(copy?.system).toBeNull();
+    const child = db.folders.find(
+      (folder) => folder.parentId === "dum2" && folder.name === "Kuchyně"
+    );
+    expect(child).toBeTruthy();
+    const tasks = db.items.filter((item) => item.folderId === "dum2");
+    expect(tasks.map((item) => item.title).sort()).toEqual(["Mléko", "Seznam"]);
+    const note = tasks.find((item) => item.title === "Seznam");
+    const milk = tasks.find((item) => item.title === "Mléko");
+    expect(note?.body).toBe(`Koupit [Mléko](item:${milk?.id})`);
+    expect(note?.parentItemId).toBe(milk?.id);
+    expect(
+      db.itemTags.some(
+        (row) => row.itemId === milk?.id && row.tagId === "nakup"
+      )
+    ).toBe(true);
+    expect(
+      db.items.some(
+        (item) => item.folderId === child?.id && item.title === "Hrnek"
+      )
+    ).toBe(true);
+    expect(byId(db.items, "ukol")?.folderId).toBe("dum");
+    db = reduce(
+      db,
+      { type: "duplicateFolder", sourceId: "dum", id: "dum3" },
+      base
+    );
+    expect(byId(db.folders, "dum3")?.name).toBe("Dům kopie 2");
+  });
+});

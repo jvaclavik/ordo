@@ -166,6 +166,7 @@ function useTreeOpen() {
 
 function FolderMenu({ folder }: { folder: Folder }) {
   const ui = useUi();
+  const [, setLocation] = useLocation();
   const [open, setOpen] = useState(false);
   const [place, setPlace] = useState({ top: 0, right: 0 });
   const ref = useRef<HTMLDivElement>(null);
@@ -248,6 +249,19 @@ function FolderMenu({ folder }: { folder: Folder }) {
             }}
           >
             Přidat podsložku
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="block w-full rounded-lg px-3 py-1.5 text-left text-sm hover:bg-black/5 dark:hover:bg-white/10"
+            onClick={() => {
+              setOpen(false);
+              const id = nanoid(10);
+              dispatch({ type: "duplicateFolder", sourceId: folder.id, id });
+              setLocation(`/folder/${id}`);
+            }}
+          >
+            Duplikovat
           </button>
           {folder.system !== "inbox" && (
             <button
@@ -1052,11 +1066,13 @@ export function FolderDialog() {
             value={view}
             onChange={(event) => setView(event.target.value as ViewMode)}
           >
-            {(["list", "board", "notes", "calendar", "gantt"] as const).map((value) => (
-              <option key={value} value={value}>
-                {viewLabel(value)}
-              </option>
-            ))}
+            {(["list", "board", "notes", "calendar", "gantt"] as const).map(
+              (value) => (
+                <option key={value} value={value}>
+                  {viewLabel(value)}
+                </option>
+              )
+            )}
           </select>
         </Field>
         {folder && (

@@ -262,6 +262,7 @@ export function withPlan(db: Db): Db {
         amount: storedAmount(item.amount),
         variableSymbol: storedSymbol(item.variableSymbol),
         paper: paperIndex(item.paper),
+        editedAt: typeof item.editedAt === "string" ? item.editedAt : null,
       }, [
         "store",
         "quantity",

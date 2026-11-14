@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  activeFormat,
   applyBackspace,
   applyEnter,
   applyFormat,
@@ -19,7 +20,8 @@ function type(source: string, caret: number) {
 
 describe("markdown se vykreslí ze stejného zápisu", () => {
   it("kolem dokola zachová nadpis, seznam, úkol a kód", () => {
-    const source = "# Nadpis\n\n- mléko\n1. první\n- [ ] koupit\n\n{{task:abc}}\n\n```ts\nconst a = 1\n```";
+    const source =
+      "# Nadpis\n\n- mléko\n1. první\n- [ ] koupit\n\n{{task:abc}}\n\n```ts\nconst a = 1\n```";
     expect(serializeDocument(parseDocument(source))).toBe(source);
   });
 
@@ -70,12 +72,12 @@ describe("markdown se vykreslí ze stejného zápisu", () => {
     const blocks = parseDocument(source);
     const from = source.indexOf("světe");
     const to = source.indexOf("řádek");
-    expect(serializeDocument(applySourceRange(blocks, from, to, "").blocks)).toBe(
-      "ahoj řádek"
-    );
-    expect(serializeDocument(applySourceRange(blocks, from, to, "a ").blocks)).toBe(
-      "ahoj a řádek"
-    );
+    expect(
+      serializeDocument(applySourceRange(blocks, from, to, "").blocks)
+    ).toBe("ahoj řádek");
+    expect(
+      serializeDocument(applySourceRange(blocks, from, to, "a ").blocks)
+    ).toBe("ahoj a řádek");
   });
 
   it("vložený markdown se rozpadne na bloky", () => {
@@ -84,17 +86,21 @@ describe("markdown se vykreslí ze stejného zápisu", () => {
   });
 
   it("tučné, kód a odkaz se rozloží, telefon zůstane textem odkazu", () => {
-    expect(parseInline("**tučné** a `kód`").map((run) => [run.kind, run.value])).toEqual([
+    expect(
+      parseInline("**tučné** a `kód`").map((run) => [run.kind, run.value])
+    ).toEqual([
       ["strong", "tučné"],
       ["text", " a "],
       ["code", "kód"],
     ]);
     const phone = parseInline("volej 777 123 456");
-    expect(phone.some((run) => run.kind === "link" && run.value.includes("777"))).toBe(true);
+    expect(
+      phone.some((run) => run.kind === "link" && run.value.includes("777"))
+    ).toBe(true);
     const plus = parseInline("volej +420 777 123 456");
-    expect(plus.some((run) => run.kind === "link" && run.href?.startsWith("tel:"))).toBe(
-      true
-    );
+    expect(
+      plus.some((run) => run.kind === "link" && run.href?.startsWith("tel:"))
+    ).toBe(true);
   });
 
   it("podtržení, barva a odkaz na položku se rozloží", () => {
@@ -179,5 +185,37 @@ describe("markdown se vykreslí ze stejného zápisu", () => {
       { type: "item", id: "abc", title: "Mléko" }
     );
     expect(serializeDocument(linked!.blocks)).toBe("ahoj[Mléko](item:abc)");
+  });
+
+  it("ukáže aktivní formát a umí ho smazat", () => {
+    const blocks = parseDocument("## **ahoj**\n- mléko");
+    expect(
+      activeFormat(blocks, { index: 0, caret: 4 }, { index: 0, caret: 4 })
+    ).toMatchObject({ heading: 2, strong: true, bullet: false });
+    expect(
+      activeFormat(blocks, { index: 1, caret: 0 }, { index: 1, caret: 0 })
+    ).toMatchObject({ bullet: true, heading: null });
+    const cleared = applyFormat(
+      blocks,
+      { index: 0, caret: 0 },
+      { index: 0, caret: 8 },
+      { type: "clear" }
+    );
+    expect(serializeDocument(cleared!.blocks)).toBe("ahoj\n- mléko");
+    const both = applyFormat(
+      cleared!.blocks,
+      { index: 0, caret: 0 },
+      { index: 1, caret: 5 },
+      { type: "clear" }
+    );
+    expect(serializeDocument(both!.blocks)).toBe("ahoj\nmléko");
+    expect(
+      applyFormat(
+        parseDocument("ahoj"),
+        { index: 0, caret: 1 },
+        { index: 0, caret: 1 },
+        { type: "clear" }
+      )
+    ).toBeNull();
   });
 });

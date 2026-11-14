@@ -56,6 +56,8 @@ export function reduce(db: Db, op: Op, ctx: Ctx): Db {
       return deleteFolder(db, op.id, ctx);
     case "restoreFolder":
       return restoreFolder(db, op.id, ctx);
+    case "duplicateFolder":
+      return duplicateFolder(db, op.sourceId, op.id, ctx);
     case "createStatus":
       return createStatus(db, op, ctx);
     case "updateStatus":
@@ -254,6 +256,143 @@ function createFolder(
     folders: [...db.folders, folder],
     statuses: [...db.statuses, ...statuses],
   };
+}
+
+function bySort<T extends { sortOrder: string }>(rows: T[]): T[] {
+  return rows
+    .slice()
+    .sort((a, b) => (a.sortOrder < b.sortOrder ? -1 : a.sortOrder > b.sortOrder ? 1 : 0));
+}
+
+function duplicateName(names: Set<string>, name: string): string {
+  const base = `${name} kopie`.slice(0, 200);
+  if (!names.has(base)) return base;
+  let n = 2;
+  while (names.has(`${name} kopie ${n}`.slice(0, 200))) n += 1;
+  return `${name} kopie ${n}`.slice(0, 200);
+}
+
+function remapItemRefs(body: string | null, ids: Map<string, string>): string | null {
+  if (!body) return body;
+  return body.replace(/item:([A-Za-z0-9_-]+)/g, (full, id: string) => {
+    const next = ids.get(id);
+    return next ? `item:${next}` : full;
+  });
+}
+
+function duplicateFolder(db: Db, sourceId: string, id: string, ctx: Ctx): Db {
+  const source = byId(db.folders, sourceId);
+  if (!source || source.isDeleted || byId(db.folders, id)) return db;
+  const tree = [source, ...descendantFolderIds(db, source.id).flatMap((folderId) => {
+    const folder = byId(db.folders, folderId);
+    return folder && !folder.isDeleted ? [folder] : [];
+  })];
+  const folderIds = new Map<string, string>();
+  const statusIds = new Map<string, string>();
+  const folders = [...db.folders];
+  const statuses = [...db.statuses];
+  for (const folder of tree) {
+    const copyId = folder.id === source.id ? id : ctx.id();
+    folderIds.set(folder.id, copyId);
+    const own = bySort(
+      db.statuses.filter((status) => status.folderId === folder.id && !status.isDeleted)
+    );
+    for (const status of own) {
+      const statusId = ctx.id();
+      statusIds.set(status.id, statusId);
+      statuses.push({
+        ...status,
+        id: statusId,
+        folderId: copyId,
+        createdAt: ctx.now,
+        updatedAt: ctx.now,
+      });
+    }
+    const siblings = alive(db.folders).filter((row) => row.parentId === folder.parentId);
+    const ordered = bySort(siblings);
+    const index = ordered.findIndex((row) => row.id === folder.id);
+    const next = ordered[index + 1];
+    const sortOrder =
+      folder.id === source.id
+        ? !next || next.sortOrder <= source.sortOrder
+          ? keyAtEnd(siblings.map((row) => row.sortOrder))
+          : generateKeyBetween(source.sortOrder, next.sortOrder)
+        : folder.sortOrder;
+    const parentId =
+      folder.id === source.id
+        ? source.parentId
+        : folder.parentId
+          ? folderIds.get(folder.parentId) ?? null
+          : null;
+    const names = new Set(
+      alive(folders).filter((row) => row.parentId === parentId).map((row) => row.name)
+    );
+    folders.push({
+      ...folder,
+      id: copyId,
+      parentId,
+      name: folder.id === source.id ? duplicateName(names, folder.name) : folder.name,
+      system: null,
+      sortOrder,
+      hidden: folder.id === source.id ? false : folder.hidden,
+      isArchived: false,
+      isDeleted: false,
+      openStatusId: folder.openStatusId
+        ? statusIds.get(folder.openStatusId) ?? null
+        : null,
+      closedStatusId: folder.closedStatusId
+        ? statusIds.get(folder.closedStatusId) ?? null
+        : null,
+      createdAt: ctx.now,
+      updatedAt: ctx.now,
+    });
+  }
+  const itemIds = new Map<string, string>();
+  const sourceItems = db.items.filter(
+    (item) => !item.isDeleted && folderIds.has(item.folderId)
+  );
+  for (const item of sourceItems) itemIds.set(item.id, ctx.id());
+  const items = [
+    ...db.items,
+    ...sourceItems.map((item) => {
+      const folderId = folderIds.get(item.folderId) ?? id;
+      const statusId = item.statusId ? statusIds.get(item.statusId) ?? null : null;
+      return {
+        ...item,
+        id: itemIds.get(item.id) ?? item.id,
+        folderId,
+        statusId:
+          statusId ??
+          statuses.find(
+            (status) => status.folderId === folderId && status.meaning === "todo"
+          )?.id ??
+          null,
+        parentItemId: item.parentItemId
+          ? itemIds.get(item.parentItemId) ?? null
+          : null,
+        seriesId: item.seriesId ? itemIds.get(item.seriesId) ?? null : null,
+        body: remapItemRefs(item.body, itemIds),
+        pristine: false,
+        isDeleted: false,
+        createdAt: ctx.now,
+        updatedAt: ctx.now,
+        editedAt: ctx.now,
+      };
+    }),
+  ];
+  const itemTags = [
+    ...db.itemTags,
+    ...db.itemTags
+      .filter((row) => !row.isDeleted && itemIds.has(row.itemId) && byId(db.tags, row.tagId))
+      .map((row) => ({
+        ...row,
+        id: ctx.id(),
+        itemId: itemIds.get(row.itemId) ?? row.itemId,
+        createdAt: ctx.now,
+        updatedAt: ctx.now,
+      })),
+  ];
+  return { ...db, folders, statuses, items, itemTags };
 }
 
 function updateFolder(db: Db, id: string, patch: FolderPatch, ctx: Ctx): Db {
@@ -560,6 +699,7 @@ function createItem(db: Db, input: NewItem, ctx: Ctx): Db {
     isDeleted: false,
     createdAt: ctx.now,
     updatedAt: ctx.now,
+    editedAt: ctx.now,
   };
   const itemTags = tagIds
     .filter((tagId) => byId(db.tags, tagId) && !byId(db.tags, tagId)?.isDeleted)
@@ -710,6 +850,11 @@ function updateItem(
               ? row.pristine
               : false,
             updatedAt: ctx.now,
+            editedAt:
+              title !== row.title ||
+              (patch.body !== undefined && patch.body !== row.body)
+                ? ctx.now
+                : row.editedAt ?? null,
           };
         });
   const home = byId(next.folders, item.folderId);
