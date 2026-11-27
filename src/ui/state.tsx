@@ -15,7 +15,11 @@ export type QuickState = {
   text: string;
   kind: QuickKind;
 };
-export type FolderEdit = { id: string | null; parentId: string | null };
+export type FolderEdit = {
+  id: string | null;
+  parentId: string | null;
+  name?: string;
+};
 export type ConfirmState = {
   title: string;
   body: string;
@@ -45,6 +49,8 @@ type Ui = {
   closeQuick: () => void;
   searchOpen: boolean;
   setSearchOpen: (open: boolean) => void;
+  spotlightOpen: boolean;
+  setSpotlightOpen: (open: boolean) => void;
   folderEdit: FolderEdit | null;
   setFolderEdit: (edit: FolderEdit | null) => void;
   confirm: ConfirmState | null;
@@ -79,6 +85,7 @@ export function UiProvider({ children }: { children: ReactNode }) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [quick, setQuick] = useState<QuickState | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [spotlightOpen, setSpotlightOpen] = useState(false);
   const [folderEdit, setFolderEdit] = useState<FolderEdit | null>(null);
   const [confirm, setConfirm] = useState<ConfirmState | null>(null);
   const [choice, setChoice] = useState<ChoiceState | null>(null);
@@ -88,7 +95,10 @@ export function UiProvider({ children }: { children: ReactNode }) {
   const [showHidden, setShowHiddenState] = useState(readShowHidden);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [editingBodyId, setEditingBodyId] = useState<string | null>(null);
-  const [glance, setGlance] = useState<{ folderId: string; view: ViewMode } | null>(null);
+  const [glance, setGlance] = useState<{
+    folderId: string;
+    view: ViewMode;
+  } | null>(null);
   const [focusId, setFocusId] = useState<string | null>(null);
 
   const api = useMemo<Ui>(() => {
@@ -127,6 +137,8 @@ export function UiProvider({ children }: { children: ReactNode }) {
       closeQuick: () => setQuick(null),
       searchOpen,
       setSearchOpen,
+      spotlightOpen,
+      setSpotlightOpen,
       folderEdit,
       setFolderEdit,
       confirm,
@@ -215,6 +227,7 @@ export function UiProvider({ children }: { children: ReactNode }) {
     selectedId,
     quick,
     searchOpen,
+    spotlightOpen,
     folderEdit,
     confirm,
     choice,

@@ -76,18 +76,41 @@ export function useSnap() {
   return useSyncExternalStore(subscribe, getSnap, getSnap);
 }
 
+let textTxn: string | null = null;
+
+function bodyStroke(
+  op: Op
+): op is { type: "updateItem"; id: string; patch: ItemPatchBody } {
+  if (op.type !== "updateItem" || op.fileInbox) return false;
+  const keys = Object.keys(op.patch);
+  return keys.length === 1 && keys[0] === "body";
+}
+
+type ItemPatchBody = { body: string | null };
+
 export function dispatch(op: Op): Db {
+  const stroke = bodyStroke(op);
+  const continues = stroke && textTxn === op.id;
+  if (!continues) textTxn = null;
   const before = snap.db;
   const db = reduce(before, op, runtime());
   if (db === before) return db;
   const activity = [...recordActivity(before, op, runtime()).reverse(), ...snap.activity].slice(0, 100);
-  snap = { ...snap, db, activity, past: [...snap.past, before].slice(-40), future: [] };
+  if (stroke) textTxn = op.id;
+  snap = {
+    ...snap,
+    db,
+    activity,
+    past: continues ? snap.past : [...snap.past, before].slice(-40),
+    future: [],
+  };
   emit();
   queuePersist();
   return db;
 }
 
 export function undo() {
+  textTxn = null;
   const previous = snap.past.at(-1);
   if (!previous) return;
   snap = {
@@ -101,6 +124,7 @@ export function undo() {
 }
 
 export function redo() {
+  textTxn = null;
   const next = snap.future.at(-1);
   if (!next) return;
   snap = {

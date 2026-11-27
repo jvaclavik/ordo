@@ -2,6 +2,11 @@ import { useDroppable } from "@dnd-kit/core";
 import {
   Calendar,
   Clock,
+  Cloud,
+  CloudAlert,
+  CloudCheck,
+  CloudOff,
+  CloudSync,
   House,
   Menu,
   MoreHorizontal,
@@ -13,6 +18,7 @@ import {
   Trash2,
   Undo2,
   Users,
+  type LucideIcon,
 } from "lucide-react";
 import {
   useEffect,
@@ -26,18 +32,18 @@ import {
 } from "react";
 import { Link, Redirect, Route, Switch, useLocation, useParams } from "wouter";
 import { dispatch, redo, undo, useSnap } from "../data/store.tsx";
-import { getSyncView, subscribeSync } from "../data/sync.ts";
+import { getSyncView, subscribeSync, type SyncView } from "../data/sync.ts";
 import { alive, byId, resolvedClosed, resolvedOpen } from "../domain/db.ts";
 import { mapStatus, visibleItems } from "../domain/select.ts";
 import { ActivityPage, openLinkedItem } from "./activity.tsx";
 import { CalendarBoard } from "./calendar.tsx";
-import { GanttBoard } from "./gantt.tsx";
 import { Detail } from "./detail.tsx";
 import { DragLayer } from "./dnd.tsx";
 import { revertLast, undoDraftFolder, useDraftFolder } from "./draftFolder.ts";
 import { FolderPicker } from "./folderPick.tsx";
-import { GcalNotices, GcalReturn } from "./gcal.tsx";
 import { FolderDialog, FolderTree, RootDrop } from "./folders.tsx";
+import { GanttBoard } from "./gantt.tsx";
+import { GcalNotices, GcalReturn } from "./gcal.tsx";
 import { GuidePage } from "./guide.tsx";
 import { placeMany } from "./move.ts";
 import {
@@ -54,6 +60,7 @@ import {
 import { PeoplePage, PersonPage } from "./people.tsx";
 import { QuickAdd } from "./quick.tsx";
 import { SettingsPage } from "./settings.tsx";
+import { Spotlight } from "./spotlight.tsx";
 import { useUi } from "./state.tsx";
 import {
   deleteItems,
@@ -396,6 +403,7 @@ function Frame() {
       </nav>
       {ui.quick && <QuickAdd />}
       <SearchDialog />
+      <Spotlight />
       <FolderDialog />
       {ui.confirm && <ConfirmDialog />}
       {ui.choice && (
@@ -443,8 +451,6 @@ function Hotkeys() {
         (target.type === "text" || target.type === "search")
       )
         editedFields.add(target);
-      else if (target instanceof HTMLElement && target.isContentEditable)
-        editedFields.add(target);
     };
     const clear = (event: Event) => {
       if (event.target) editedFields.delete(event.target);
@@ -464,6 +470,21 @@ function Hotkeys() {
         target?.closest("input, textarea, select, [contenteditable='true']")
       );
       const mod = event.metaKey || event.ctrlKey;
+      if (
+        event.altKey &&
+        !event.shiftKey &&
+        !mod &&
+        event.code === "Space" &&
+        !event.repeat
+      ) {
+        if (ui.confirm || ui.choice || ui.folderEdit || ui.quick) return;
+        event.preventDefault();
+        event.stopPropagation();
+        ui.setMenuOpen(false);
+        ui.setSearchOpen(false);
+        ui.setSpotlightOpen(!ui.spotlightOpen);
+        return;
+      }
       if (event.key === "Escape") {
         if (layerOpen()) return;
         if (ui.menuOpen) {
@@ -878,7 +899,10 @@ function CalendarRoute() {
         </div>
       </div>
       {layout === "gantt" ? (
-        <GanttBoard items={visibleItems(db).filter((item) => item.type === "task")} global />
+        <GanttBoard
+          items={visibleItems(db).filter((item) => item.type === "task")}
+          global
+        />
       ) : (
         <CalendarBoard items={items} external />
       )}
@@ -1096,7 +1120,7 @@ function Sidebar() {
   const ui = useUi();
   const tags = alive(db.tags);
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-x-auto overflow-y-auto py-4">
+    <div className="flex h-full min-h-0 flex-col overflow-x-auto overflow-y-auto pt-4">
       <div className="flex items-center gap-1 px-7">
         <p className="font-display text-3xl leading-none text-ink">Ordo</p>
         <HistoryMenu />
@@ -1154,8 +1178,84 @@ function Sidebar() {
             dropId="trash"
           />
         </nav>
+        <SyncStatus />
       </div>
     </div>
+  );
+}
+
+function syncStatus(
+  sync: SyncView,
+  online: boolean
+): {
+  icon: LucideIcon;
+  label: string;
+  description: string;
+  mark: "off" | "wait" | "ok" | "bad";
+} {
+  if (!sync.enabled) {
+    return {
+      icon: CloudOff,
+      label: "Synchronizace vypnutá",
+      description: "Synchronizace je vypnutá.",
+      mark: "off",
+    };
+  }
+  if (!online || sync.phase === "offline") {
+    return {
+      icon: Cloud,
+      label: "Bez spojení",
+      description: "Synchronizace je zapnutá a zařízení je bez spojení.",
+      mark: "wait",
+    };
+  }
+  if (sync.phase === "error") {
+    return {
+      icon: CloudAlert,
+      label: "Neaktuální",
+      description: sync.detail ?? "Synchronizace se nepovedla.",
+      mark: "bad",
+    };
+  }
+  if (sync.phase === "synced") {
+    return {
+      icon: CloudCheck,
+      label: "Aktuální",
+      description: "Synchronizace je zapnutá a data jsou aktuální.",
+      mark: "ok",
+    };
+  }
+  return {
+    icon: CloudSync,
+    label: "Synchronizuji",
+    description: "Synchronizace je zapnutá a právě probíhá.",
+    mark: "wait",
+  };
+}
+
+function SyncStatus() {
+  const online = useOnline();
+  const sync = useSyncExternalStore(subscribeSync, getSyncView, getSyncView);
+  const ui = useUi();
+  const status = syncStatus(sync, online);
+  const Icon = status.icon;
+  return (
+    <Link
+      href="/settings"
+      aria-label={status.description}
+      title={status.description}
+      className="-mt-3 flex h-8 items-center gap-1.5 border-t border-line px-5 text-xs leading-none text-muted hover:bg-black/5 hover:text-ink dark:hover:bg-white/10"
+      onClick={() => ui.setMenuOpen(false)}
+    >
+      <Icon
+        size={16}
+        className={
+          status.mark === "bad" ? "block shrink-0 text-warn" : "block shrink-0"
+        }
+        style={status.mark === "ok" ? { color: "var(--done)" } : undefined}
+      />
+      <span className="truncate">{status.label}</span>
+    </Link>
   );
 }
 

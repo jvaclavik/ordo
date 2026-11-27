@@ -879,7 +879,7 @@ export function FolderDialog() {
     const current = edit.id
       ? db.folders.find((entry) => entry.id === edit.id) ?? null
       : null;
-    setName(current?.name ?? "");
+    setName(current?.name ?? edit.name ?? "");
     setIcon(current?.icon ?? null);
     setColor(current?.color ?? DEFAULT_FOLDER_COLOR);
     setKeywords(current?.keywords ?? "");

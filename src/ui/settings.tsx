@@ -123,6 +123,7 @@ export function SettingsPage() {
           <li>Shift nebo {modLabel} přidá další karty do výběru</li>
           <li>Delete přesune vybranou kartu do koše</li>
           <li>Alt+H přepne zobrazení skrytých složek</li>
+          <li>Alt+mezerník otevře spotlight</li>
           <li>
             {modLabel}Z vrací poslední krok, Shift+{modLabel}Z ho zopakuje
           </li>

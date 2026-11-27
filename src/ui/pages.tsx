@@ -816,11 +816,18 @@ function LiveNote({
   const suggest = useNoteSuggest();
   const box = useRef<HTMLDivElement>(null);
   const draft = useRef(source);
+  const seen = useRef(source);
   const [text, setText] = useState(source);
   useEffect(() => {
-    if (source === draft.current) return;
+    if (source === draft.current) {
+      seen.current = source;
+      return;
+    }
     const active = document.activeElement;
-    if (active instanceof Node && box.current?.contains(active)) return;
+    const focused =
+      active instanceof Node && (box.current?.contains(active) ?? false);
+    if (focused && draft.current !== seen.current) return;
+    seen.current = source;
     draft.current = source;
     setText(source);
   }, [source]);

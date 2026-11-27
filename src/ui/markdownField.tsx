@@ -13,7 +13,11 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { createPortal } from "react-dom";
 import {
+  EMPTY_FORMAT,
+  TEXT_COLORS,
+  activeFormat,
   applyBackspace,
   applyEnter,
   applyFormat,
@@ -22,23 +26,19 @@ import {
   applySourceRange,
   applyText,
   blockText,
+  formatIsPlain,
   locateCaret,
   parseDocument,
   parseInline,
+  sameFormat,
   serializeDocument,
   sourceCaret,
-  EMPTY_FORMAT,
-  TEXT_COLORS,
-  activeFormat,
-  formatIsPlain,
-  sameFormat,
   type ActiveFormat,
   type Block,
   type Edit,
   type FormatAction,
   type Inline,
 } from "../domain/markdownDoc.ts";
-import { createPortal } from "react-dom";
 import { cx } from "./ui.tsx";
 
 const EditorHost = memo(
@@ -93,6 +93,8 @@ export function useEditorFormat(
 }
 
 export type LinkHit = { id: string; title: string; kind: "task" | "note" };
+
+type DocShot = { blocks: Block[]; index: number; caret: number };
 
 type Density = "page" | "inline";
 
@@ -165,9 +167,7 @@ export const MarkdownField = forwardRef<
   const savedSel = useRef<{ anchor: CaretPoint; focus: CaretPoint } | null>(
     null
   );
-  const selectRef = useRef<{ start: CaretPoint; end: CaretPoint } | null>(
-    null
-  );
+  const selectRef = useRef<{ start: CaretPoint; end: CaretPoint } | null>(null);
   const [bar, setBar] = useState<{
     top: number;
     left: number;
@@ -176,6 +176,12 @@ export const MarkdownField = forwardRef<
   const place = () => setIntent((n) => n + 1);
   const docRef = useRef(doc);
   docRef.current = doc;
+  const docPast = useRef<DocShot[]>([]);
+  const docFuture = useRef<DocShot[]>([]);
+  const docApply = useRef(false);
+  const docMark = useRef<{ index: number; caret: number } | null>(null);
+  const docStepped = useRef(false);
+  const cutGuard = useRef(false);
   const changeRef = useRef(onChange);
   const caretCb = useRef(onCaret);
   const selectCb = useRef(onSelection);
@@ -189,6 +195,9 @@ export const MarkdownField = forwardRef<
 
   useEffect(() => {
     if (value === emitted.current) return;
+    docPast.current = [];
+    docFuture.current = [];
+    docMark.current = null;
     const blocks = parseDocument(value);
     emitted.current = value;
     setDoc(blocks);
@@ -274,8 +283,21 @@ export const MarkdownField = forwardRef<
   const composing = useRef(false);
   const enterFromKey = useRef(false);
   const commit = (edit: Edit) => {
+    const nextSource = serializeDocument(edit.blocks);
+    const prevBlocks = docRef.current;
+    if (!docApply.current && nextSource !== serializeDocument(prevBlocks)) {
+      const at = docMark.current;
+      docPast.current.push({
+        blocks: prevBlocks,
+        index: at?.index ?? edit.index,
+        caret: at?.caret ?? edit.caret,
+      });
+      if (docPast.current.length > 100) docPast.current.shift();
+      docFuture.current = [];
+    }
+    docMark.current = null;
     docRef.current = edit.blocks;
-    const source = serializeDocument(edit.blocks);
+    const source = nextSource;
     emitted.current = source;
     setDoc(edit.blocks);
     setLive({ index: edit.index, caret: edit.caret });
@@ -291,6 +313,30 @@ export const MarkdownField = forwardRef<
     const box = root.current;
     return box ? selectionIn(box) : null;
   };
+  const rememberCaret = () => {
+    if (docApply.current) return;
+    const sel = points();
+    if (!sel) return;
+    docMark.current = { index: sel.focus.index, caret: sel.focus.caret };
+  };
+  const travelDoc = (backward: boolean) => {
+    const from = backward ? docPast : docFuture;
+    const to = backward ? docFuture : docPast;
+    const prev = from.current.pop();
+    if (!prev) return false;
+    const sel = points();
+    to.current.push({
+      blocks: docRef.current,
+      index: sel?.focus.index ?? prev.index,
+      caret: sel?.focus.caret ?? prev.caret,
+    });
+    docApply.current = true;
+    selectRef.current = null;
+    grabRef.current = true;
+    commit({ blocks: prev.blocks, index: prev.index, caret: prev.caret });
+    docApply.current = false;
+    return true;
+  };
   activeRef.current = () => {
     const range = points() ?? savedSel.current;
     if (!range) return EMPTY_FORMAT;
@@ -299,6 +345,7 @@ export const MarkdownField = forwardRef<
   formatRef.current = (action) => {
     const range = points() ?? savedSel.current;
     if (!range) return;
+    docMark.current = { index: range.focus.index, caret: range.focus.caret };
     const { start, end } = orderedRange(range.anchor, range.focus);
     const next = applyFormat(docRef.current, start, end, action);
     if (!next) return;
@@ -434,15 +481,39 @@ export const MarkdownField = forwardRef<
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const native = event.nativeEvent ?? event;
     if (native.isComposing || composing.current) return;
+    const mod = event.metaKey || event.ctrlKey;
+    if (mod && !event.altKey) {
+      const key = event.key.toLowerCase();
+      if (key === "z" || key === "y") {
+        const backward = key === "z" && !event.shiftKey;
+        if (travelDoc(backward)) {
+          docStepped.current = true;
+          event.preventDefault();
+          event.stopPropagation();
+        }
+        return;
+      }
+    }
     if (
-      formatsRef.current &&
-      (event.metaKey || event.ctrlKey) &&
+      !mod &&
       !event.altKey &&
-      !event.shiftKey
-    ) {
+      (event.key === "Enter" ||
+        event.key === "Backspace" ||
+        event.key === "Delete" ||
+        event.key === "Tab" ||
+        event.key.length === 1)
+    )
+      rememberCaret();
+    if (formatsRef.current && mod && !event.altKey && !event.shiftKey) {
       const key = event.key.toLowerCase();
       const mark =
-        key === "b" ? "strong" : key === "i" ? "em" : key === "u" ? "underline" : null;
+        key === "b"
+          ? "strong"
+          : key === "i"
+          ? "em"
+          : key === "u"
+          ? "underline"
+          : null;
       if (mark) {
         event.preventDefault();
         event.stopPropagation();
@@ -467,7 +538,8 @@ export const MarkdownField = forwardRef<
       event.stopPropagation();
       enterFromKey.current = true;
       const written = syncCaret();
-      if (written) commit(applyEnter(written.blocks, written.index, written.caret));
+      if (written)
+        commit(applyEnter(written.blocks, written.index, written.caret));
       return;
     }
     if (
@@ -545,8 +617,7 @@ export const MarkdownField = forwardRef<
           blocks = next.blocks;
           changed = true;
         }
-        if (changed)
-          commit({ blocks, index: start.index, caret: start.caret });
+        if (changed) commit({ blocks, index: start.index, caret: start.caret });
         return;
       }
       const next = applyIndent(
@@ -609,9 +680,17 @@ export const MarkdownField = forwardRef<
     if (!(native instanceof InputEvent) || native.isComposing) return;
     const type = native.inputType;
     if (type === "historyUndo" || type === "historyRedo") {
-      window.requestAnimationFrame(flushLine);
+      if (docStepped.current) {
+        docStepped.current = false;
+        event.preventDefault();
+        return;
+      }
+      if (travelDoc(type === "historyUndo")) event.preventDefault();
       return;
     }
+    docStepped.current = false;
+    if (type === "deleteByCut") return;
+    rememberCaret();
     const sel = points();
     if (!sel) {
       if (type.startsWith("insert") || type.startsWith("delete"))
@@ -631,7 +710,7 @@ export const MarkdownField = forwardRef<
         commit(applyEnter(written.blocks, written.index, written.caret));
       return;
     }
-    if (type === "insertFromPaste" || type === "insertFromDrop" || type === "deleteByCut") {
+    if (type === "insertFromPaste" || type === "insertFromDrop") {
       event.preventDefault();
       return;
     }
@@ -650,7 +729,7 @@ export const MarkdownField = forwardRef<
         blocks,
         sourceCaret(blocks, start.index, start.caret),
         sourceCaret(blocks, end.index, end.caret),
-        type.startsWith("insert") ? (native.data ?? "") : ""
+        type.startsWith("insert") ? native.data ?? "" : ""
       )
     );
   };
@@ -720,21 +799,30 @@ export const MarkdownField = forwardRef<
     const onInput = () => flushRef.current();
     const onPasteEvent = (event: Event) => {
       if (!(event instanceof ClipboardEvent)) return;
-      pasteRef.current(
-        event as unknown as ReactClipboardEvent<HTMLDivElement>
-      );
+      pasteRef.current(event as unknown as ReactClipboardEvent<HTMLDivElement>);
     };
     const onCopyEvent = (event: Event) => {
       if (!(event instanceof ClipboardEvent)) return;
       copyRef.current(event as unknown as ReactClipboardEvent<HTMLDivElement>);
     };
     const onCutEvent = (event: Event) => {
-      if (!(event instanceof ClipboardEvent)) return;
-      copyRef.current(event as unknown as ReactClipboardEvent<HTMLDivElement>);
-      if (!event.defaultPrevented) return;
+      if (!(event instanceof ClipboardEvent) || cutGuard.current) {
+        if (event instanceof ClipboardEvent) event.preventDefault();
+        return;
+      }
       const sel = points();
       if (!sel) return;
       const { start, end } = orderedRange(sel.anchor, sel.focus);
+      if (start.index === end.index && start.caret === end.caret) return;
+      event.preventDefault();
+      event.stopPropagation();
+      cutGuard.current = true;
+      queueMicrotask(() => {
+        cutGuard.current = false;
+      });
+      const text = plainBetween(docRef.current, start, end);
+      event.clipboardData?.setData("text/plain", text);
+      docMark.current = { index: end.index, caret: end.caret };
       const blocks = docRef.current;
       commit(
         applySourceRange(
@@ -835,12 +923,23 @@ export const MarkdownField = forwardRef<
       live.caret,
       line.hasAttribute("data-plain")
     );
-  }, [doc, live, intent, editable, density, placeholder, tailPlaceholder, leadClassName]);
+  }, [
+    doc,
+    live,
+    intent,
+    editable,
+    density,
+    placeholder,
+    tailPlaceholder,
+    leadClassName,
+  ]);
 
   return (
     <div
       className={cx(
-        editable ? "flex min-h-0 flex-col" : "note-md md-doc grid gap-1 outline-none",
+        editable
+          ? "flex min-h-0 flex-col"
+          : "note-md md-doc grid gap-1 outline-none",
         className
       )}
       {...(taskBody && !editable ? { "data-task-body": "" } : {})}
@@ -942,27 +1041,33 @@ export const MarkdownField = forwardRef<
       {editable
         ? null
         : doc.map((block, index) => (
-        <BlockRow
-          key={index}
-          block={block}
-          index={index}
-          editable={editable}
-          density={density}
-          placeholder={placeholderFor(block, index, doc, placeholder, tailPlaceholder)}
-          leadClassName={index === 0 ? leadClassName : undefined}
-          caret={live?.index === index ? live.caret : null}
-          intent={intent}
-          grabRef={grabRef}
-          composing={composing}
-          embed={embed}
-          onToggle={(checked) => {
-            if (block.kind !== "check") return;
-            const blocks = docRef.current.slice();
-            blocks[index] = { ...block, checked };
-            commit({ blocks, index, caret: block.text.length });
-          }}
-        />
-      ))}
+            <BlockRow
+              key={index}
+              block={block}
+              index={index}
+              editable={editable}
+              density={density}
+              placeholder={placeholderFor(
+                block,
+                index,
+                doc,
+                placeholder,
+                tailPlaceholder
+              )}
+              leadClassName={index === 0 ? leadClassName : undefined}
+              caret={live?.index === index ? live.caret : null}
+              intent={intent}
+              grabRef={grabRef}
+              composing={composing}
+              embed={embed}
+              onToggle={(checked) => {
+                if (block.kind !== "check") return;
+                const blocks = docRef.current.slice();
+                blocks[index] = { ...block, checked };
+                commit({ blocks, index, caret: block.text.length });
+              }}
+            />
+          ))}
       {editable && embed
         ? embedNodes.map((item) => createPortal(embed(item.id), item.node))
         : null}
@@ -1287,7 +1392,7 @@ function selectionIn(
   if (!anchor) return null;
   const focus =
     sel.focusNode && root.contains(sel.focusNode)
-      ? (pointIn(root, sel.focusNode, sel.focusOffset) ?? anchor)
+      ? pointIn(root, sel.focusNode, sel.focusOffset) ?? anchor
       : anchor;
   return { anchor, focus };
 }
@@ -1395,8 +1500,12 @@ function Line({
     if (!host) return;
     if (placed.current === intent) {
       const sel = window.getSelection();
-      const selecting =
-        Boolean(sel && !sel.isCollapsed && sel.anchorNode && host.contains(sel.anchorNode));
+      const selecting = Boolean(
+        sel &&
+          !sel.isCollapsed &&
+          sel.anchorNode &&
+          host.contains(sel.anchorNode)
+      );
       if (!selecting && document.activeElement === host)
         placeCaret(node, text, caret, plain);
       return;
@@ -1449,7 +1558,8 @@ function Run({ run }: { run: Inline }) {
 function styledRun(run: Inline): ReactNode {
   let node: ReactNode = run.value;
   if (run.kind === "code") node = <code>{node}</code>;
-  if (run.kind === "link" && run.href) node = <RichLink href={run.href}>{node}</RichLink>;
+  if (run.kind === "link" && run.href)
+    node = <RichLink href={run.href}>{node}</RichLink>;
   if (run.kind === "em" || run.em) node = <em>{node}</em>;
   if (run.kind === "strong" || run.strong) node = <strong>{node}</strong>;
   if (run.kind === "strike" || run.strike) node = <s>{node}</s>;
@@ -1486,7 +1596,9 @@ function RichLink({ href, children }: { href: string; children: ReactNode }) {
   return (
     <a
       href={href}
-      {...(/^https?:/i.test(href) ? { target: "_blank", rel: "noreferrer" } : {})}
+      {...(/^https?:/i.test(href)
+        ? { target: "_blank", rel: "noreferrer" }
+        : {})}
       onClick={(event) => event.stopPropagation()}
     >
       {children}
@@ -1529,7 +1641,8 @@ function paintRun(run: Inline): Node {
     wrap(link);
   }
   if (run.kind === "em" || run.em) wrap(document.createElement("em"));
-  if (run.kind === "strong" || run.strong) wrap(document.createElement("strong"));
+  if (run.kind === "strong" || run.strong)
+    wrap(document.createElement("strong"));
   if (run.kind === "strike" || run.strike) wrap(document.createElement("s"));
   if (run.underline) wrap(document.createElement("u"));
   if (run.color) {
@@ -1876,7 +1989,10 @@ export function FormatBar({
         ) : null}
       </div>
       <div className="flex items-center gap-0.5">
-        <Fmt label="Bez barvy" onClick={() => onFormat({ type: "color", color: null })}>
+        <Fmt
+          label="Bez barvy"
+          onClick={() => onFormat({ type: "color", color: null })}
+        >
           A
         </Fmt>
         {TEXT_COLORS.map((color) => (
@@ -1891,7 +2007,9 @@ export function FormatBar({
             )}
             onClick={() => onFormat({ type: "color", color: color.id })}
           >
-            <span className={`size-3 rounded-full bg-current md-c-${color.id}`} />
+            <span
+              className={`size-3 rounded-full bg-current md-c-${color.id}`}
+            />
           </button>
         ))}
       </div>
@@ -1954,7 +2072,9 @@ export function FormatBar({
         type="button"
         className={cx(
           "rounded-md px-2 py-1 text-left text-sm",
-          plain ? "text-muted!" : "text-ink! hover:bg-black/5 dark:hover:bg-white/10"
+          plain
+            ? "text-muted!"
+            : "text-ink! hover:bg-black/5 dark:hover:bg-white/10"
         )}
         disabled={plain}
         onClick={() => onFormat({ type: "clear" })}
