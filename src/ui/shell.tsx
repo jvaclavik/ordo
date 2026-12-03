@@ -37,6 +37,7 @@ import { alive, byId, resolvedClosed, resolvedOpen } from "../domain/db.ts";
 import { mapStatus, visibleItems } from "../domain/select.ts";
 import { ActivityPage, openLinkedItem } from "./activity.tsx";
 import { CalendarBoard } from "./calendar.tsx";
+import { SyncConflicts } from "./conflicts.tsx";
 import { Detail } from "./detail.tsx";
 import { DragLayer } from "./dnd.tsx";
 import { revertLast, undoDraftFolder, useDraftFolder } from "./draftFolder.ts";
@@ -318,6 +319,7 @@ function Frame() {
             </p>
           )}
           <SyncNote />
+          <SyncConflicts />
           <div className="mb-4 flex items-center gap-1 lg:hidden">
             <IconButton label="Menu" onClick={() => ui.setMenuOpen(true)}>
               <Menu size={20} />

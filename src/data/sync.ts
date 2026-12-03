@@ -18,13 +18,20 @@ import {
   type Evolu,
 } from "@evolu/common";
 import { createEvoluDeps } from "@evolu/react-web";
+import { isValidDb } from "../domain/db.ts";
 import type { Db } from "../domain/types.ts";
 import {
-  collapseInboxes,
+  getQuiet,
+  ingestConflictDocs,
+  recordConflicts,
+  setConflictPublisher,
+  type ConflictDoc,
+} from "./conflicts.ts";
+import {
+  canon,
   dbFromRows,
-  fingerprint,
-  isUntouched,
-  mergeLatest,
+  preserveUnseen,
+  reconcile,
   rowsFromDb,
   type SyncRow,
 } from "./syncMap.ts";
@@ -71,6 +78,9 @@ let unlistenStatus: (() => void) | null = null;
 let pushEnabled = false;
 let acceptRemote = false;
 let session = 0;
+let committed: Db | null = null;
+let applying = false;
+let rerun = false;
 
 function emit() {
   for (const listener of listeners) listener();
@@ -175,20 +185,84 @@ function remember(rows: readonly SyncRow[]) {
   }
 }
 
+function adopt(db: Db) {
+  committed = db;
+  remember(rowsFromDb(db));
+}
+
+export function seedSyncLocal(db: Db) {
+  if (!committed) committed = structuredClone(db);
+}
+
+export function adoptSync(db: Db) {
+  adopt(db);
+}
+
+function dbFromWritten(): Db | null {
+  if (written.size === 0) return null;
+  const rows: SyncRow[] = [];
+  for (const [key, payload] of written) {
+    const split = key.indexOf(":");
+    rows.push({
+      kind: key.slice(0, split) as SyncRow["kind"],
+      appId: key.slice(split + 1),
+      payload,
+      deleted: false,
+    });
+  }
+  return dbFromRows(rows);
+}
+
 function publish(rows: readonly SyncRow[]) {
-  if (!acceptRemote) return;
+  if (!acceptRemote || !onRemote) return;
+  if (applying) {
+    rerun = true;
+    return;
+  }
   const db = dbFromRows(rows);
-  if (!db || !onRemote) return;
-  remember(rows);
-  onRemote(db);
+  if (!db) return;
+  applying = true;
+  try {
+    onRemote(db);
+  } finally {
+    applying = false;
+    if (rerun) {
+      rerun = false;
+      publish(readRows());
+    }
+  }
 }
 
 function readRows() {
   if (!evolu) return [];
-  return asRows(evolu.getQueryRows(docsQuery));
+  return asRows(
+    evolu.getQueryRows(docsQuery).filter((row) => row.kind !== "conflict")
+  );
 }
 
-function writeDiff(db: Db) {
+function conflictDocs(): ConflictDoc[] {
+  if (!evolu) return [];
+  const docs: ConflictDoc[] = [];
+  for (const row of evolu.getQueryRows(docsQuery)) {
+    if (row.kind !== "conflict" || !row.payload || row.isDeleted === 1)
+      continue;
+    try {
+      const parsed = JSON.parse(row.payload) as ConflictDoc;
+      if (!parsed || typeof parsed.id !== "string" || !parsed.kind) continue;
+      docs.push(parsed);
+    } catch {
+      continue;
+    }
+  }
+  return docs;
+}
+
+function tombstone(kind: string, appId: string) {
+  if (!evolu) return;
+  evolu.update("doc", { id: stableId(kind, appId), isDeleted: sqliteTrue });
+}
+
+function writeDiff(db: Db, extra: readonly SyncRow[] = []) {
   if (!evolu) return;
   const next = new Map<string, string>();
   for (const row of rowsFromDb(db)) {
@@ -218,27 +292,69 @@ function writeDiff(db: Db) {
     evolu.upsert("doc", values);
     written.set(key, row.payload);
   }
+  const gone = new Set<string>();
   for (const key of written.keys()) {
-    if (next.has(key)) continue;
+    if (!next.has(key)) gone.add(key);
+  }
+  for (const row of extra) {
+    const key = `${row.kind}:${row.appId}`;
+    if (!next.has(key)) gone.add(key);
+  }
+  for (const key of gone) {
     const split = key.indexOf(":");
-    const kind = key.slice(0, split);
-    const appId = key.slice(split + 1);
-    evolu.update("doc", { id: stableId(kind, appId), isDeleted: sqliteTrue });
+    tombstone(key.slice(0, split), key.slice(split + 1));
     written.delete(key);
   }
 }
 
-export function noteLocal(db: Db) {
-  if (!pushEnabled || !evolu) return;
+function publishConflict(doc: ConflictDoc) {
+  if (!evolu || !pushEnabled) return;
   try {
-    writeDiff(db);
+    const payload = canon(doc);
+    if (payload.length > 100_000) return;
+    const values = {
+      id: stableId("conflict", doc.id),
+      kind: NonEmptyTrimmedString100.orThrow("conflict"),
+      appId: NonEmptyTrimmedString100.orThrow(doc.id),
+      payload: SyncSchema.doc.payload.orThrow(payload),
+    };
+    if (evolu.getMutationSize("doc", values) > maxMutationSize) return;
+    evolu.upsert("doc", values);
+  } catch {
+    return;
+  }
+}
+
+export function noteLocal(db: Db, opts?: { replace?: boolean }): Db | null {
+  if (!pushEnabled || !evolu) return null;
+  try {
+    const docs = readRows();
+    const remote = dbFromRows(docs);
+    const local =
+      remote && committed && !opts?.replace
+        ? preserveUnseen(committed, db, remote)
+        : db;
+    const reconciled = remote
+      ? reconcile(
+          opts?.replace ? remote : dbFromWritten() ?? committed,
+          local,
+          remote,
+          getQuiet()
+        )
+      : { db: local, conflicts: [] };
+    recordConflicts(reconciled.conflicts);
+    if (!isValidDb(reconciled.db)) return db;
+    writeDiff(reconciled.db, opts?.replace && remote ? rowsFromDb(remote) : []);
+    adopt(reconciled.db);
+    return reconciled.db;
   } catch (error) {
-    if (!pushEnabled || !evolu) return;
+    if (!pushEnabled || !evolu) return null;
     setView({
       phase: "error",
       detail:
         error instanceof Error ? error.message : "Synchronizace se nepovedla.",
     });
+    return null;
   }
 }
 
@@ -271,15 +387,6 @@ function refreshStatus() {
 function request() {
   if (!evolu) return;
   evolu.requestSync(evolu.appOwner.id);
-}
-
-function mergeLocal(local: Db) {
-  if (!evolu || isUntouched(local)) return;
-  const base = dbFromRows(readRows());
-  const merged = base ? collapseInboxes(mergeLatest(base, local)) : local;
-  if (base && fingerprint(merged) === fingerprint(base)) return;
-  writeDiff(merged);
-  publish(readRows());
 }
 
 let opening = false;
@@ -320,6 +427,8 @@ async function stopSync() {
   const current = evolu;
   evolu = null;
   written = new Map();
+  committed = null;
+  setConflictPublisher(null);
   setView({ enabled: false, mnemonic: "", phase: "idle", detail: null });
   if (current) await disposeEvolu(current);
 }
@@ -378,15 +487,17 @@ export async function startSync(read: () => Db, apply: (db: Db) => void) {
     unlistenStatus = deps.syncState.subscribe(refreshStatus);
     await evolu.loadQuery(docsQuery);
     if (ticket !== session || !syncPreference()) return;
-    remember(readRows());
+    setConflictPublisher(publishConflict);
+    ingestConflictDocs(conflictDocs());
     unlistenQuery = evolu.subscribeQuery(docsQuery)(() => {
+      ingestConflictDocs(conflictDocs());
       publish(readRows());
     });
     acceptRemote = true;
     pushEnabled = true;
     const initial = dbFromRows(readRows());
     if (initial) apply(initial);
-    else mergeLocal(read());
+    else noteLocal(read());
     request();
     refreshStatus();
   } catch (error) {

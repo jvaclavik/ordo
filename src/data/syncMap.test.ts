@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { freshDb } from "../domain/reduce.ts";
 import {
+  canon,
   collapseInboxes,
   dbFromRows,
   fingerprint,
   isUntouched,
   mergeLatest,
+  preserveUnseen,
+  reconcile,
   rowsFromDb,
 } from "./syncMap.ts";
 
@@ -205,5 +208,87 @@ describe("synchronizace", () => {
       mergeLatest(remote, older).folders.find((entry) => entry.id === folder.id)
         ?.name
     ).toBe(remote.folders[0]!.name);
+  });
+
+  it("sloučí různá pole a kolizi nahlásí, aniž by jednu verzi zahodil", () => {
+    const base = freshDb(ctx());
+    const local = structuredClone(base);
+    const remote = structuredClone(base);
+    local.folders[0]!.name = "Z tohohle okna";
+    local.folders[0]!.updatedAt = "2026-10-18T12:00:00.000Z";
+    remote.folders[0]!.color = "c2";
+    remote.folders[0]!.updatedAt = "2026-10-18T12:05:00.000Z";
+    const merged = reconcile(base, local, remote);
+    expect(merged.conflicts).toEqual([]);
+    expect(merged.db.folders[0]).toMatchObject({
+      name: "Z tohohle okna",
+      color: "c2",
+    });
+
+    const clashLocal = structuredClone(base);
+    const clashRemote = structuredClone(base);
+    clashLocal.folders[0]!.name = "Moje";
+    clashRemote.folders[0]!.name = "Jejich";
+    const clash = reconcile(base, clashLocal, clashRemote);
+    expect(clash.db.folders[0]?.name).toBe("Moje");
+    expect(clash.conflicts).toHaveLength(1);
+    expect(clash.conflicts[0]?.fields).toEqual(["name"]);
+    expect(clash.conflicts[0]?.theirs && JSON.parse(clash.conflicts[0].theirs).name).toBe(
+      "Jejich"
+    );
+  });
+
+  it("novou položku z druhého okna nenechá zmizet a smazání proti úpravě podrží", () => {
+    const base = freshDb(ctx());
+    const local = structuredClone(base);
+    const remote = structuredClone(base);
+    const extra = structuredClone(base.folders[0]!);
+    extra.id = "navic";
+    extra.name = "Z druhého okna";
+    extra.system = null;
+    remote.folders.push(extra);
+    const kept = preserveUnseen(base, local, remote);
+    const merged = reconcile(base, kept, remote);
+    expect(merged.db.folders.some((folder) => folder.id === "navic")).toBe(true);
+    expect(merged.conflicts).toEqual([]);
+
+    const edited = structuredClone(base);
+    edited.folders[0]!.name = "Rozepsané";
+    const dropped = structuredClone(base);
+    dropped.folders = dropped.folders.filter((folder) => folder.id !== base.folders[0]!.id);
+    const conflict = reconcile(base, edited, dropped);
+    expect(conflict.db.folders.some((folder) => folder.id === base.folders[0]!.id)).toBe(
+      true
+    );
+    expect(conflict.conflicts[0]?.theirs).toBeNull();
+
+    const removed = structuredClone(base);
+    removed.folders[0]!.isDeleted = true;
+    const renamed = structuredClone(base);
+    renamed.folders[0]!.name = "Upravené jinde";
+    const both = reconcile(base, removed, renamed);
+    expect(both.db.folders[0]?.isDeleted).toBe(false);
+    expect(both.db.folders[0]?.name).toBe("Upravené jinde");
+    expect(both.conflicts[0]?.fields).toContain("isDeleted");
+  });
+
+  it("omylem smazaný živý řádek vrátí a koš ne", () => {
+    const db = freshDb(ctx());
+    const folder = db.folders[0]!;
+    const rows = rowsFromDb(db);
+    const live = rows.find((row) => row.appId === folder.id)!;
+    const workspace = rows.find((row) => row.kind === "workspace")!;
+    const resurrected = dbFromRows([workspace, { ...live, deleted: true }]);
+    expect(resurrected?.folders.some((entry) => entry.id === folder.id)).toBe(true);
+    const trashed = dbFromRows([
+      {
+        ...live,
+        deleted: true,
+        payload: canon({ ...folder, isDeleted: true }),
+      },
+    ]);
+    expect(trashed?.folders.some((entry) => entry.id === folder.id) ?? false).toBe(
+      false
+    );
   });
 });
